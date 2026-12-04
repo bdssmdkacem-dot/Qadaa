@@ -33,65 +33,163 @@ class PrayerRecord {
   }
 }
 
-/// Local-first persistence for prayer records and older count-only installations.
+/// Local-first persistence. Related planning values and prayer history are
+/// committed together in one versioned preference value to avoid partial
+/// multi-key updates. SharedPreferences is not a transactional database, but
+/// one-key replacement avoids the old three-write inconsistency window.
 class QadaaPrayerStore {
   QadaaPrayerStore._();
 
+  static const storageKey = 'qadaa.store.v1';
   static const recordsKey = 'qadaa.prayerRecords';
   static const legacyCompletedKey = 'qadaa.legacyCompleted';
   static const maxHistoryBytes = 4 * 1024 * 1024;
   static const maxRecords = 100000;
+  static const maxLegacyCompleted = 1000000000;
 
   static Future<QadaaPrayerStoreSnapshot> load() async {
     final prefs = await SharedPreferences.getInstance();
-    final legacy = prefs.getInt(legacyCompletedKey) ??
-        (prefs.getInt('qadaa.completed') ?? 0);
-    if (!prefs.containsKey(legacyCompletedKey)) {
-      await prefs.setInt(legacyCompletedKey, legacy);
+    final current = prefs.getString(storageKey);
+    if (current != null) {
+      try {
+        final snapshot = _decodeEnvelope(current);
+        return snapshot;
+      } on FormatException {
+        // Preserve the malformed envelope for diagnosis; recover from legacy
+        // keys below rather than overwriting potentially recoverable data.
+      } on TypeError {
+        // Same safe fallback as malformed JSON.
+      }
     }
 
+    final legacy = (prefs.getInt(legacyCompletedKey) ??
+            prefs.getInt('qadaa.completed') ??
+            0)
+        .clamp(0, maxLegacyCompleted)
+        .toInt();
+    final years = (prefs.getInt('qadaa.years') ?? 0).clamp(0, 80).toInt();
+    final dailyTarget =
+        (prefs.getInt('qadaa.dailyTarget') ?? 5).clamp(1, 20).toInt();
     final raw = prefs.getString(recordsKey);
-    if (raw == null || raw.isEmpty) {
-      return QadaaPrayerStoreSnapshot(legacyCompleted: legacy, records: const []);
+    var records = <PrayerRecord>[];
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        records = _decodeRecords(raw);
+      } on FormatException {
+        records = <PrayerRecord>[];
+      } on TypeError {
+        records = <PrayerRecord>[];
+      }
     }
 
+    final migrated = QadaaPrayerStoreSnapshot(
+      legacyCompleted: legacy,
+      records: records,
+      years: years,
+      dailyTarget: dailyTarget,
+    );
+    // Best-effort migration: if this write fails, the old keys remain intact
+    // and this in-memory snapshot can still be used for the current session.
     try {
-      if (raw.length > maxHistoryBytes) {
-        throw const FormatException('Prayer history exceeds the supported size');
-      }
-      final decoded = jsonDecode(raw);
-      if (decoded is! List || decoded.length > maxRecords) {
-        throw const FormatException('Prayer history has an invalid size');
-      }
-      final records = decoded.map((item) {
-        if (item is! Map<String, dynamic>) {
-          throw const FormatException('Invalid Qadaa prayer record');
-        }
-        return PrayerRecord.fromJson(item);
-      }).toList();
-      _rejectDuplicateRecords(records);
-      records.sort((a, b) => b.completedAt.compareTo(a.completedAt));
-      return QadaaPrayerStoreSnapshot(legacyCompleted: legacy, records: records);
-    } on FormatException {
-      return QadaaPrayerStoreSnapshot(legacyCompleted: legacy, records: const []);
-    } on TypeError {
-      return QadaaPrayerStoreSnapshot(legacyCompleted: legacy, records: const []);
+      await prefs.setString(storageKey, _encodeEnvelope(migrated));
+    } catch (_) {
+      // Do not make startup depend on a migration write.
     }
+    return migrated;
   }
 
   static Future<void> save(QadaaPrayerStoreSnapshot snapshot) async {
+    _validateSnapshot(snapshot);
+    final encoded = _encodeEnvelope(snapshot);
+    final prefs = await SharedPreferences.getInstance();
+    final saved = await prefs.setString(storageKey, encoded);
+    if (!saved) {
+      throw StateError('Qadaa data could not be committed to local storage');
+    }
+  }
+
+  static void _validateSnapshot(QadaaPrayerStoreSnapshot snapshot) {
+    if (snapshot.legacyCompleted < 0 ||
+        snapshot.legacyCompleted > maxLegacyCompleted ||
+        snapshot.years < 0 ||
+        snapshot.years > 80 ||
+        snapshot.dailyTarget < 1 ||
+        snapshot.dailyTarget > 20) {
+      throw ArgumentError('Qadaa data contains values outside supported limits');
+    }
     if (snapshot.records.length > maxRecords) {
       throw ArgumentError('Prayer history exceeds the supported record limit');
     }
     _rejectDuplicateRecords(snapshot.records);
-    final encoded = jsonEncode(snapshot.records.map((record) => record.toJson()).toList());
-    if (encoded.length > maxHistoryBytes) {
-      throw ArgumentError('Prayer history exceeds the supported size');
+  }
+
+  static String _encodeEnvelope(QadaaPrayerStoreSnapshot snapshot) {
+    final result = jsonEncode({
+      'format': 'qadaa-store',
+      'version': 1,
+      'years': snapshot.years,
+      'dailyTarget': snapshot.dailyTarget,
+      'legacyCompleted': snapshot.legacyCompleted,
+      'records': snapshot.records.map((record) => record.toJson()).toList(),
+    });
+    if (result.length > maxHistoryBytes) {
+      throw ArgumentError('Qadaa data exceeds the supported size');
     }
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(legacyCompletedKey, snapshot.legacyCompleted);
-    await prefs.setString(recordsKey, encoded);
-    await prefs.setInt('qadaa.completed', snapshot.completedCount);
+    return result;
+  }
+
+  static QadaaPrayerStoreSnapshot _decodeEnvelope(String source) {
+    if (source.length > maxHistoryBytes) {
+      throw const FormatException('Qadaa data exceeds the supported size');
+    }
+    final decoded = jsonDecode(source);
+    if (decoded is! Map<String, dynamic> ||
+        decoded['format'] != 'qadaa-store' ||
+        decoded['version'] != 1) {
+      throw const FormatException('Unsupported Qadaa local data');
+    }
+    final years = decoded['years'];
+    final dailyTarget = decoded['dailyTarget'];
+    final legacy = decoded['legacyCompleted'];
+    if (years is! int ||
+        years < 0 ||
+        years > 80 ||
+        dailyTarget is! int ||
+        dailyTarget < 1 ||
+        dailyTarget > 20 ||
+        legacy is! int ||
+        legacy < 0 ||
+        legacy > maxLegacyCompleted) {
+      throw const FormatException('Invalid Qadaa local planning values');
+    }
+    return QadaaPrayerStoreSnapshot(
+      legacyCompleted: legacy,
+      records: _decodeRecordsValue(decoded['records']),
+      years: years,
+      dailyTarget: dailyTarget,
+    );
+  }
+
+  static List<PrayerRecord> _decodeRecords(String source) {
+    if (source.length > maxHistoryBytes) {
+      throw const FormatException('Prayer history exceeds the supported size');
+    }
+    return _decodeRecordsValue(jsonDecode(source));
+  }
+
+  static List<PrayerRecord> _decodeRecordsValue(Object? decoded) {
+    if (decoded is! List || decoded.length > maxRecords) {
+      throw const FormatException('Prayer history has an invalid size');
+    }
+    final records = decoded.map((item) {
+      if (item is! Map<String, dynamic>) {
+        throw const FormatException('Invalid Qadaa prayer record');
+      }
+      return PrayerRecord.fromJson(item);
+    }).toList();
+    _rejectDuplicateRecords(records);
+    records.sort((a, b) => b.completedAt.compareTo(a.completedAt));
+    return records;
   }
 }
 
@@ -99,16 +197,22 @@ class QadaaPrayerStoreSnapshot {
   const QadaaPrayerStoreSnapshot({
     required this.legacyCompleted,
     required this.records,
+    this.years = 0,
+    this.dailyTarget = 5,
   });
 
   final int legacyCompleted;
   final List<PrayerRecord> records;
+  final int years;
+  final int dailyTarget;
 
   int get completedCount => legacyCompleted + records.length;
 
   QadaaPrayerStoreSnapshot add(PrayerRecord record) => QadaaPrayerStoreSnapshot(
         legacyCompleted: legacyCompleted,
         records: [record, ...records],
+        years: years,
+        dailyTarget: dailyTarget,
       );
 }
 
@@ -141,6 +245,11 @@ class QadaaBackup {
   final QadaaPrayerStoreSnapshot snapshot;
 
   String encode() {
+    if (years < 0 || years > 80 || dailyTarget < 1 || dailyTarget > 20 ||
+        snapshot.legacyCompleted < 0 ||
+        snapshot.legacyCompleted > QadaaPrayerStore.maxLegacyCompleted) {
+      throw ArgumentError('Backup contains values outside supported limits');
+    }
     if (snapshot.records.length > maxRecords) {
       throw ArgumentError('Backup contains too many prayer records');
     }
@@ -174,10 +283,17 @@ class QadaaBackup {
     final dailyTarget = decoded['dailyTarget'];
     final legacy = decoded['legacyCompleted'];
     final rawRecords = decoded['records'];
-    if (years is! int || years < 0 || years > 80 ||
-        dailyTarget is! int || dailyTarget < 1 || dailyTarget > 20 ||
-        legacy is! int || legacy < 0 || legacy > 1000000000 ||
-        rawRecords is! List || rawRecords.length > maxRecords) {
+    if (years is! int ||
+        years < 0 ||
+        years > 80 ||
+        dailyTarget is! int ||
+        dailyTarget < 1 ||
+        dailyTarget > 20 ||
+        legacy is! int ||
+        legacy < 0 ||
+        legacy > QadaaPrayerStore.maxLegacyCompleted ||
+        rawRecords is! List ||
+        rawRecords.length > maxRecords) {
       throw const FormatException('Invalid Qadaa backup values');
     }
     final records = rawRecords.map((item) {
@@ -194,6 +310,8 @@ class QadaaBackup {
       snapshot: QadaaPrayerStoreSnapshot(
         legacyCompleted: legacy,
         records: records,
+        years: years,
+        dailyTarget: dailyTarget,
       ),
     );
   }
