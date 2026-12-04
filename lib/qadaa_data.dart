@@ -50,6 +50,7 @@ class QadaaPrayerStore {
   static Future<QadaaPrayerStoreSnapshot> load() async {
     final prefs = await SharedPreferences.getInstance();
     final current = prefs.getString(storageKey);
+    final hasExistingEnvelope = current != null;
     if (current != null) {
       try {
         final snapshot = _decodeEnvelope(current);
@@ -91,7 +92,9 @@ class QadaaPrayerStore {
     // Best-effort migration: if this write fails, the old keys remain intact
     // and this in-memory snapshot can still be used for the current session.
     try {
-      await prefs.setString(storageKey, _encodeEnvelope(migrated));
+      if (!hasExistingEnvelope) {
+        await prefs.setString(storageKey, _encodeEnvelope(migrated));
+      }
     } catch (_) {
       // Do not make startup depend on a migration write.
     }
