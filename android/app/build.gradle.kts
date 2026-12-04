@@ -1,3 +1,22 @@
+val qadaaStoreFile = System.getenv("QADAA_UPLOAD_STORE_FILE")
+val qadaaStorePassword = System.getenv("QADAA_UPLOAD_STORE_PASSWORD")
+val qadaaKeyAlias = System.getenv("QADAA_UPLOAD_KEY_ALIAS")
+val qadaaKeyPassword = System.getenv("QADAA_UPLOAD_KEY_PASSWORD")
+val hasQadaaUploadSigning = listOf(
+    qadaaStoreFile,
+    qadaaStorePassword,
+    qadaaKeyAlias,
+    qadaaKeyPassword,
+).all { !it.isNullOrBlank() }
+val requireQadaaProductionSigning =
+    providers.gradleProperty("qadaaProductionSigning").orNull == "true"
+
+if (requireQadaaProductionSigning && !hasQadaaUploadSigning) {
+    throw GradleException(
+        "Production signing requested, but QADAA_UPLOAD_* environment variables are incomplete."
+    )
+}
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -30,11 +49,26 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("qadaaUpload") {
+            if (hasQadaaUploadSigning) {
+                storeFile = file(qadaaStoreFile!!)
+                storePassword = qadaaStorePassword
+                keyAlias = qadaaKeyAlias
+                keyPassword = qadaaKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // CI can build a non-publishable debug-signed APK. Production builds
+            // must pass -PqadaaProductionSigning=true and all QADAA_UPLOAD_* secrets.
+            signingConfig = if (hasQadaaUploadSigning) {
+                signingConfigs.getByName("qadaaUpload")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }
