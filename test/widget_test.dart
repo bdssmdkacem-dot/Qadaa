@@ -100,7 +100,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final prefs = await SharedPreferences.getInstance();
-    final envelope = jsonDecode(prefs.getString(QadaaPrayerStore.storageKey)!);
+    final envelope = jsonDecode(prefs.getString(QadaaPrayerStore.storageKey)!) as Map<String, dynamic>;
     expect(envelope['records'], contains(
       predicate((record) => record['prayer'] == 'fajr' && record['completedAt'] != null),
     ));
