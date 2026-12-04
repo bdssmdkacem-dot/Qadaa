@@ -101,10 +101,10 @@ void main() {
 
     final prefs = await SharedPreferences.getInstance();
     final envelope = jsonDecode(prefs.getString(QadaaPrayerStore.storageKey)!) as Map<String, dynamic>;
-    expect(envelope['records'], contains(
-      predicate((record) => record['prayer'] == 'fajr' && record['completedAt'] != null),
-    ));
-    expect(envelope['legacyCompleted'] + envelope['records'].length, 1);
+    final storedRecords = (envelope['records'] as List).cast<Map<String, dynamic>>();
+    expect(storedRecords.map((record) => record['prayer']), contains('fajr'));
+    expect(storedRecords.first['completedAt'], isNotNull);
+    expect(envelope['legacyCompleted'] + storedRecords.length, 1);
   });
 
   testWidgets('prayer history can be recorded before estimating missed prayers', (tester) async {
@@ -124,10 +124,9 @@ void main() {
 
     final prefs = await SharedPreferences.getInstance();
     final envelope = jsonDecode(prefs.getString(QadaaPrayerStore.storageKey)!) as Map<String, dynamic>;
-    expect(envelope['records'], contains(
-      predicate((record) => record['prayer'] == 'isha'),
-    ));
-    expect(envelope['legacyCompleted'] + envelope['records'].length, 1);
+    final storedRecords = (envelope['records'] as List).cast<Map<String, dynamic>>();
+    expect(storedRecords.map((record) => record['prayer']), contains('isha'));
+    expect(envelope['legacyCompleted'] + storedRecords.length, 1);
   });
 
   testWidgets('prayer record survives closing and reopening the app', (tester) async {
@@ -164,10 +163,9 @@ void main() {
     expect(find.text('Dhuhr'), findsOneWidget);
     final prefs = await SharedPreferences.getInstance();
     final envelope = jsonDecode(prefs.getString(QadaaPrayerStore.storageKey)!) as Map<String, dynamic>;
-    expect(envelope['records'], contains(
-      predicate((record) => record['prayer'] == 'dhuhr'),
-    ));
-    expect(envelope['legacyCompleted'] + envelope['records'].length, 1);
+    final storedRecords = (envelope['records'] as List).cast<Map<String, dynamic>>();
+    expect(storedRecords.map((record) => record['prayer']), contains('dhuhr'));
+    expect(envelope['legacyCompleted'] + storedRecords.length, 1);
 
     // Verify the aggregate survives relaunch on the statistics screen. The
     // home-page metric is above the recent-record section and may be offscreen.
