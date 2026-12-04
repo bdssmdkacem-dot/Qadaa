@@ -41,6 +41,85 @@ void main() {
     expect(restored.records.first.completedAt, newer.completedAt);
   });
 
+  test('migrates legacy records and planning values into one versioned envelope', () async {
+    const record = '{"prayer":"asr","completedAt":"2026-10-21T15:00:00.000Z"}';
+    SharedPreferences.setMockInitialValues({
+      'qadaa.completed': 9,
+      'qadaa.prayerRecords': '[$record]',
+      'qadaa.years': 3,
+      'qadaa.dailyTarget': 6,
+    });
+
+    final migrated = await QadaaPrayerStore.load();
+    final prefs = await SharedPreferences.getInstance();
+    final envelope = prefs.getString(QadaaPrayerStore.storageKey);
+
+    expect(migrated.legacyCompleted, 9);
+    expect(migrated.records, hasLength(1));
+    expect(migrated.years, 3);
+    expect(migrated.dailyTarget, 6);
+    expect(envelope, contains('"format":"qadaa-store"'));
+    // Old keys are retained as a recovery source; migration is non-destructive.
+    expect(prefs.getInt('qadaa.completed'), 9);
+    expect(prefs.getString('qadaa.prayerRecords'), '[$record]');
+  });
+
+  test('saves plan and prayer history in one versioned value', () async {
+    final snapshot = QadaaPrayerStoreSnapshot(
+      legacyCompleted: 4,
+      records: [
+        PrayerRecord(
+          prayer: 'isha',
+          completedAt: DateTime.utc(2026, 11, 1, 20),
+        ),
+      ],
+      years: 5,
+      dailyTarget: 8,
+    );
+
+    await QadaaPrayerStore.save(snapshot);
+    final prefs = await SharedPreferences.getInstance();
+    final restored = await QadaaPrayerStore.load();
+
+    expect(prefs.getString(QadaaPrayerStore.storageKey), isNotNull);
+    expect(restored.legacyCompleted, 4);
+    expect(restored.records, hasLength(1));
+    expect(restored.years, 5);
+    expect(restored.dailyTarget, 8);
+  });
+
+  test('invalid replacement leaves the previously committed envelope intact', () async {
+    final original = QadaaPrayerStoreSnapshot(
+      legacyCompleted: 2,
+      records: [
+        PrayerRecord(
+          prayer: 'fajr',
+          completedAt: DateTime.utc(2026, 11, 2, 5),
+        ),
+      ],
+      years: 2,
+      dailyTarget: 5,
+    );
+    await QadaaPrayerStore.save(original);
+    final prefs = await SharedPreferences.getInstance();
+    final before = prefs.getString(QadaaPrayerStore.storageKey);
+
+    await expectLater(
+      QadaaPrayerStore.save(const QadaaPrayerStoreSnapshot(
+        legacyCompleted: 2,
+        records: [],
+        years: 81,
+        dailyTarget: 5,
+      )),
+      throwsArgumentError,
+    );
+
+    expect(prefs.getString(QadaaPrayerStore.storageKey), before);
+    final restored = await QadaaPrayerStore.load();
+    expect(restored.records, hasLength(1));
+    expect(restored.years, 2);
+  });
+
   test('round-trips a record through JSON', () {
     final record = PrayerRecord(
       prayer: 'dhuhr',
