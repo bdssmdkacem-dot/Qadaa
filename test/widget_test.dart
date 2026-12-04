@@ -123,7 +123,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final prefs = await SharedPreferences.getInstance();
-    final envelope = jsonDecode(prefs.getString(QadaaPrayerStore.storageKey)!);
+    final envelope = jsonDecode(prefs.getString(QadaaPrayerStore.storageKey)!) as Map<String, dynamic>;
     expect(envelope['records'], contains(
       predicate((record) => record['prayer'] == 'isha'),
     ));
@@ -163,7 +163,7 @@ void main() {
     expect(find.text('Recent prayer records'), findsOneWidget);
     expect(find.text('Dhuhr'), findsOneWidget);
     final prefs = await SharedPreferences.getInstance();
-    final envelope = jsonDecode(prefs.getString(QadaaPrayerStore.storageKey)!);
+    final envelope = jsonDecode(prefs.getString(QadaaPrayerStore.storageKey)!) as Map<String, dynamic>;
     expect(envelope['records'], contains(
       predicate((record) => record['prayer'] == 'dhuhr'),
     ));
