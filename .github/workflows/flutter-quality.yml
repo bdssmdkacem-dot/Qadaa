@@ -135,7 +135,20 @@ jobs:
           fi
 
       - name: Install dependencies
-        run: flutter pub get
+        shell: bash
+        run: |
+          if [ -f pubspec.lock ]; then
+            flutter pub get --enforce-lockfile
+          else
+            flutter pub get
+          fi
+
+      - name: Upload dependency lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: qadaa-pubspec-lock
+          path: pubspec.lock
+          if-no-files-found: error
 
       - name: Static analysis
         run: flutter analyze --fatal-infos
