@@ -334,6 +334,16 @@ class QadaaPrayerStore {
     return records;
   }
 
+  /// Exposes the test database for transaction-failure regression tests only.
+  static Future<Database> get databaseForTesting => _database();
+
+  /// Closes the handle without deleting the file, simulating a process restart.
+  static Future<void> closeForTesting() async {
+    final pending = _databaseFuture;
+    _databaseFuture = null;
+    if (pending != null) await (await pending).close();
+  }
+
   /// Test-only database reset. Production code never calls this method.
   static Future<void> resetForTesting() async {
     final pending = _databaseFuture;
