@@ -21,4 +21,4 @@ A clean checkout should not need `flutter create` to regenerate the Android host
 
 ## Notification integration
 
-The app manifest includes the local-notification delivery receiver and reboot receiver, plus `RECEIVE_BOOT_COMPLETED`. Android 13+ notification permission is requested by the app only after the user enables reminders. Real-device reboot, time-zone change, OEM battery policy, and notification delivery checks remain separate acceptance gates.
+The app manifest includes the local-notification delivery receiver and reboot receiver, plus `RECEIVE_BOOT_COMPLETED`. A small native receiver also listens for `TIME_SET` and `TIMEZONE_CHANGED`, then asks the pinned `flutter_local_notifications` 23.0.4 implementation to rebuild its stored alarms. It is intentionally compiled in the plugin's Java package to access that version's package-private rescheduling method; keep the plugin pinned and re-audit this integration before any upgrade. Android 13+ notification permission is requested by the app only after the user enables reminders. Real-device reboot, time-zone change, OEM battery policy, and notification delivery checks remain separate acceptance gates.
