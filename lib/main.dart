@@ -309,12 +309,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshReminder() async {
-    await QadaaReminderService.instance.refreshDailyReminder(
-      enabled: reminderEnabled,
-      storedTime: '${reminderHour.toString().padLeft(2, '0')}:${reminderMinute.toString().padLeft(2, '0')}',
-      title: t('notifications'),
-      body: t('reminderBody'),
-    );
+    try {
+      final refreshed =
+          await QadaaReminderService.instance.refreshDailyReminder(
+        enabled: reminderEnabled,
+        storedTime:
+            '${reminderHour.toString().padLeft(2, '0')}:${reminderMinute.toString().padLeft(2, '0')}',
+        title: t('notifications'),
+        body: t('reminderBody'),
+      );
+      if (!refreshed && reminderEnabled) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool('qadaa.reminder.enabled', false);
+        if (!mounted) return;
+        setState(() => reminderEnabled = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(t('permissionDenied'))),
+        );
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(t('saveFailed'))),
+      );
+    }
   }
 
   Future<void> _setReminderEnabled(bool value) async {
