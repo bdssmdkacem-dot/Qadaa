@@ -1,6 +1,8 @@
 import 'dart:convert';
 
+import 'package:path/path.dart' as path;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
 
 /// A single manually logged make-up prayer. Timestamps are stored in UTC.
 class PrayerRecord {
@@ -18,7 +20,7 @@ class PrayerRecord {
     final prayer = json['prayer'];
     final completedAt = json['completedAt'];
     if (prayer is! String ||
-        !const {'fajr', 'dhuhr', 'asr', 'maghrib', 'isha'}.contains(prayer) ||
+        !_validPrayers.contains(prayer) ||
         completedAt is! String) {
       throw const FormatException('Invalid Qadaa prayer record');
     }
@@ -33,10 +35,13 @@ class PrayerRecord {
   }
 }
 
-/// Local-first persistence. Related planning values and prayer history are
-/// committed together in one versioned preference value to avoid partial
-/// multi-key updates. SharedPreferences is not a transactional database, but
-/// one-key replacement avoids the old three-write inconsistency window.
+const _validPrayers = {'fajr', 'dhuhr', 'asr', 'maghrib', 'isha'};
+
+/// Transactional local-first persistence.
+///
+/// Prayer records and planning values are committed in one SQLite transaction.
+/// The legacy SharedPreferences keys are read only during migration and are
+/// intentionally retained as a recovery source after the migration commits.
 class QadaaPrayerStore {
   QadaaPrayerStore._();
 
@@ -47,22 +52,117 @@ class QadaaPrayerStore {
   static const maxRecords = 100000;
   static const maxLegacyCompleted = 1000000000;
 
-  static Future<QadaaPrayerStoreSnapshot> load() async {
+  static const _databaseName = 'qadaa.db';
+  static const _metaTable = 'qadaa_meta';
+  static const _recordsTable = 'prayer_records';
+  static Future<Database>? _databaseFuture;
+
+  static Future<String> _databasePath() async =>
+      path.join(await getDatabasesPath(), _databaseName);
+
+  static Future<Database> _database() {
+    return _databaseFuture ??= _openDatabase().catchError((Object error) {
+      _databaseFuture = null;
+      throw error;
+    });
+  }
+
+  static Future<Database> _openDatabase() async {
+    final db = await openDatabase(
+      await _databasePath(),
+      version: 1,
+      onConfigure: (database) async {
+        await database.execute('PRAGMA foreign_keys = ON');
+        await database.execute('PRAGMA journal_mode = WAL');
+        await database.execute('PRAGMA synchronous = FULL');
+      },
+      onCreate: (database, version) async {
+        await database.execute('''
+          CREATE TABLE $_metaTable (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            schema_version INTEGER NOT NULL,
+            years INTEGER NOT NULL CHECK (years BETWEEN 0 AND 80),
+            daily_target INTEGER NOT NULL CHECK (daily_target BETWEEN 1 AND 20),
+            legacy_completed INTEGER NOT NULL
+              CHECK (legacy_completed BETWEEN 0 AND $maxLegacyCompleted),
+            migration_complete INTEGER NOT NULL CHECK (migration_complete IN (0, 1))
+          )
+        ''');
+        await database.execute('''
+          CREATE TABLE $_recordsTable (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            prayer TEXT NOT NULL
+              CHECK (prayer IN ('fajr', 'dhuhr', 'asr', 'maghrib', 'isha')),
+            completed_at_utc TEXT NOT NULL,
+            UNIQUE (prayer, completed_at_utc)
+          )
+        ''');
+        await database.insert(_metaTable, {
+          'id': 1,
+          'schema_version': 1,
+          'years': 0,
+          'daily_target': 5,
+          'legacy_completed': 0,
+          'migration_complete': 0,
+        });
+      },
+    );
+    try {
+      await _migrateLegacyData(db);
+      return db;
+    } catch (_) {
+      await db.close();
+      rethrow;
+    }
+  }
+
+  static Future<void> _migrateLegacyData(Database db) async {
+    final meta = await db.query(_metaTable, where: 'id = ?', whereArgs: [1]);
+    if (meta.isNotEmpty && meta.first['migration_complete'] == 1) return;
+
+    // Decode the most recent envelope first, then fall back to the older keys.
+    // No legacy key is deleted, even after a successful import.
     final prefs = await SharedPreferences.getInstance();
-    final current = prefs.getString(storageKey);
-    final hasExistingEnvelope = current != null;
-    if (current != null) {
+    QadaaPrayerStoreSnapshot snapshot;
+    final envelope = prefs.getString(storageKey);
+    if (envelope != null) {
       try {
-        final snapshot = _decodeEnvelope(current);
-        return snapshot;
+        snapshot = _decodeEnvelope(envelope);
       } on FormatException {
-        // Preserve the malformed envelope for diagnosis; recover from legacy
-        // keys below rather than overwriting potentially recoverable data.
+        snapshot = await _readLegacyKeys(prefs);
       } on TypeError {
-        // Same safe fallback as malformed JSON.
+        snapshot = await _readLegacyKeys(prefs);
       }
+    } else {
+      snapshot = await _readLegacyKeys(prefs);
     }
 
+    await db.transaction((txn) async {
+      await txn.delete(_recordsTable);
+      for (final record in snapshot.records) {
+        await txn.insert(_recordsTable, {
+          'prayer': record.prayer,
+          'completed_at_utc': record.completedAt.toUtc().toIso8601String(),
+        });
+      }
+      await txn.insert(
+        _metaTable,
+        {
+          'id': 1,
+          'schema_version': 1,
+          'years': snapshot.years,
+          'daily_target': snapshot.dailyTarget,
+          'legacy_completed': snapshot.legacyCompleted,
+          'migration_complete': 1,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    });
+  }
+
+  static Future<QadaaPrayerStoreSnapshot> _readLegacyKeys(
+    SharedPreferences prefs,
+  ) async {
     final legacy = (prefs.getInt(legacyCompletedKey) ??
             prefs.getInt('qadaa.completed') ??
             0)
@@ -82,33 +182,63 @@ class QadaaPrayerStore {
         records = <PrayerRecord>[];
       }
     }
-
-    final migrated = QadaaPrayerStoreSnapshot(
+    return QadaaPrayerStoreSnapshot(
       legacyCompleted: legacy,
       records: records,
       years: years,
       dailyTarget: dailyTarget,
     );
-    // Best-effort migration: if this write fails, the old keys remain intact
-    // and this in-memory snapshot can still be used for the current session.
-    try {
-      if (!hasExistingEnvelope) {
-        await prefs.setString(storageKey, _encodeEnvelope(migrated));
-      }
-    } catch (_) {
-      // Do not make startup depend on a migration write.
+  }
+
+  static Future<QadaaPrayerStoreSnapshot> load() async {
+    final db = await _database();
+    final meta = await db.query(_metaTable, where: 'id = ?', whereArgs: [1]);
+    if (meta.isEmpty || meta.first['migration_complete'] != 1) {
+      throw StateError('Qadaa database migration did not complete');
     }
-    return migrated;
+    final row = meta.first;
+    final rows = await db.query(
+      _recordsTable,
+      orderBy: 'completed_at_utc DESC, id DESC',
+    );
+    final records = rows
+        .map((item) => PrayerRecord.fromJson({
+              'prayer': item['prayer'],
+              'completedAt': item['completed_at_utc'],
+            }))
+        .toList();
+    return QadaaPrayerStoreSnapshot(
+      legacyCompleted: row['legacy_completed'] as int,
+      records: records,
+      years: row['years'] as int,
+      dailyTarget: row['daily_target'] as int,
+    );
   }
 
   static Future<void> save(QadaaPrayerStoreSnapshot snapshot) async {
     _validateSnapshot(snapshot);
-    final encoded = _encodeEnvelope(snapshot);
-    final prefs = await SharedPreferences.getInstance();
-    final saved = await prefs.setString(storageKey, encoded);
-    if (!saved) {
-      throw StateError('Qadaa data could not be committed to local storage');
-    }
+    final db = await _database();
+    await db.transaction((txn) async {
+      await txn.delete(_recordsTable);
+      for (final record in snapshot.records) {
+        await txn.insert(_recordsTable, {
+          'prayer': record.prayer,
+          'completed_at_utc': record.completedAt.toUtc().toIso8601String(),
+        });
+      }
+      await txn.insert(
+        _metaTable,
+        {
+          'id': 1,
+          'schema_version': 1,
+          'years': snapshot.years,
+          'daily_target': snapshot.dailyTarget,
+          'legacy_completed': snapshot.legacyCompleted,
+          'migration_complete': 1,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    });
   }
 
   static void _validateSnapshot(QadaaPrayerStoreSnapshot snapshot) {
@@ -118,10 +248,19 @@ class QadaaPrayerStore {
         snapshot.years > 80 ||
         snapshot.dailyTarget < 1 ||
         snapshot.dailyTarget > 20) {
-      throw ArgumentError('Qadaa data contains values outside supported limits');
+      throw ArgumentError(
+        'Qadaa data contains values outside supported limits',
+      );
     }
     if (snapshot.records.length > maxRecords) {
-      throw ArgumentError('Prayer history exceeds the supported record limit');
+      throw ArgumentError(
+        'Prayer history exceeds the supported record limit',
+      );
+    }
+    for (final record in snapshot.records) {
+      if (!_validPrayers.contains(record.prayer)) {
+        throw ArgumentError('Prayer history contains an invalid prayer type');
+      }
     }
     _rejectDuplicateRecords(snapshot.records);
   }
@@ -135,14 +274,14 @@ class QadaaPrayerStore {
       'legacyCompleted': snapshot.legacyCompleted,
       'records': snapshot.records.map((record) => record.toJson()).toList(),
     });
-    if (result.length > maxHistoryBytes) {
+    if (utf8.encode(result).length > maxHistoryBytes) {
       throw ArgumentError('Qadaa data exceeds the supported size');
     }
     return result;
   }
 
   static QadaaPrayerStoreSnapshot _decodeEnvelope(String source) {
-    if (source.length > maxHistoryBytes) {
+    if (utf8.encode(source).length > maxHistoryBytes) {
       throw const FormatException('Qadaa data exceeds the supported size');
     }
     final decoded = jsonDecode(source);
@@ -174,7 +313,7 @@ class QadaaPrayerStore {
   }
 
   static List<PrayerRecord> _decodeRecords(String source) {
-    if (source.length > maxHistoryBytes) {
+    if (utf8.encode(source).length > maxHistoryBytes) {
       throw const FormatException('Prayer history exceeds the supported size');
     }
     return _decodeRecordsValue(jsonDecode(source));
@@ -193,6 +332,20 @@ class QadaaPrayerStore {
     _rejectDuplicateRecords(records);
     records.sort((a, b) => b.completedAt.compareTo(a.completedAt));
     return records;
+  }
+
+  /// Test-only database reset. Production code never calls this method.
+  static Future<void> resetForTesting() async {
+    final pending = _databaseFuture;
+    _databaseFuture = null;
+    if (pending != null) {
+      try {
+        await (await pending).close();
+      } catch (_) {
+        // The database may have failed during initialization.
+      }
+    }
+    await deleteDatabase(await _databasePath());
   }
 }
 
@@ -248,7 +401,10 @@ class QadaaBackup {
   final QadaaPrayerStoreSnapshot snapshot;
 
   String encode() {
-    if (years < 0 || years > 80 || dailyTarget < 1 || dailyTarget > 20 ||
+    if (years < 0 ||
+        years > 80 ||
+        dailyTarget < 1 ||
+        dailyTarget > 20 ||
         snapshot.legacyCompleted < 0 ||
         snapshot.legacyCompleted > QadaaPrayerStore.maxLegacyCompleted) {
       throw ArgumentError('Backup contains values outside supported limits');
@@ -266,14 +422,14 @@ class QadaaBackup {
       'legacyCompleted': snapshot.legacyCompleted,
       'records': snapshot.records.map((record) => record.toJson()).toList(),
     });
-    if (result.length > maxSourceLength) {
+    if (utf8.encode(result).length > maxSourceLength) {
       throw ArgumentError('Backup exceeds the supported size');
     }
     return result;
   }
 
   factory QadaaBackup.decode(String source) {
-    if (source.length > maxSourceLength) {
+    if (utf8.encode(source).length > maxSourceLength) {
       throw const FormatException('Qadaa backup exceeds the supported size');
     }
     final decoded = jsonDecode(source);
