@@ -8,7 +8,7 @@ Stabilize the core prayer-tracking experience and its data before monetization. 
 
 ## Phase 1 — Stabilize home and real data (current priority)
 - Replace count-only logging with individual, timestamped qadaa prayer records (Fajr, Dhuhr, Asr, Maghrib, Isha).
-- Persist records locally, load them on restart, and migrate the existing completed-count value without losing progress.
+- Persist records and planning metadata in transactional SQLite, load them after database reopen, and migrate both the versioned preference envelope and older completed-count keys without deleting the source data.
 - Derive completed and remaining totals from the estimate and stored records; clamp totals safely when an estimate is changed.
 - Make estimate, plan, statistics, and settings screens genuinely useful; keep all five languages (Arabic, Spanish, English, French, German) and correct RTL/LTR direction.
 - Add regression tests for record persistence, legacy migration, calculations, and the five-language onboarding.
@@ -41,13 +41,14 @@ Monetization rollout:
 Acceptance gate: test ad IDs in development; verify loading, no-fill, offline, disposal, and layout behavior; only then test the production unit and review policy readiness. Never click live ads during testing.
 
 ## Phase 4 — Privacy, reliability, and accessibility
-- Minimize data collection; explain local storage and any advertising/analytics SDK behavior.
+- Minimize data collection; explain local storage and any advertising/analytics SDK behavior. The SQLite database is currently app-private but not application-level encrypted; evaluate threat model and disclose accurately.
 - Check large text, screen readers, contrast, tap targets, Arabic shaping, and small-screen overflow.
 - Add crash diagnostics only with an explicit privacy review and necessary disclosure.
 - Test clean install, upgrade, data retention, offline use, and low-memory behavior.
 
 ## Phase 5 — Release readiness
-- Run `flutter analyze`, unit/widget tests, and release APK build in CI.
+- Run `flutter analyze`, unit/widget tests, release APK build, `apksigner verify --verbose --print-certs`, and merged-manifest/package/permission inspection in CI.
+- Build a signed AAB with the production upload key; CI debug-signed APKs are explicitly non-publishable.
 - Install and test on a real Android phone; capture screenshots for the onboarding, home, plan, stats, settings, and ad states.
 - Verify app signing, versioning, privacy policy, Play Console declarations, and store listing.
 - Keep work on the feature branch until all gates are evidenced; do not merge to `main` based only on a green CI build.
@@ -60,9 +61,16 @@ Acceptance gate: test ad IDs in development; verify loading, no-fill, offline, d
 5. Avoid launching banner + native + interstitial + rewarded ads together. Start with one format, measure retention/crashes and policy compliance, then decide using evidence.
 
 ## Current status
-- The core record store supports typed UTC records, legacy-count migration, malformed-history tolerance, and real daily/weekly statistics.
-- A versioned JSON backup format now validates version, planning bounds, record types, timestamps, payload size (1 MiB), record count (10,000), and duplicate prayer/timestamp pairs before restore. Local history reads/writes also enforce size/count limits (4 MiB / 100,000 records). Regression tests cover oversized input, excess records, and duplicate entries. Settings expose copy/export and confirmed restore flows in all five languages.
-- PR #5 was merged to main at `68977e0380b99d014f9094c9246a4bab05d86c78` after CI run `45579791926` passed dependency installation, static analysis, unit/widget tests, Android release APK build, and artifact upload. This validates the source in CI, not physical-device behavior.
-- The UI still uses a vector fallback until the user supplies the final visual assets. The encouragement tab now derives progress from saved prayer records and has localized empty / goal-complete states with widget coverage. Physical-device review is deliberately deferred until the pre-device phase is complete. A first local-reminder implementation now exists using flutter_local_notifications, flutter_timezone, and timezone. It uses inexact scheduling and opt-in permission; physical-device verification of reboot, time-zone changes, DST, and OEM battery restrictions remains open. The Android host project is still generated in CI rather than fully committed to the repository, and must be made persistent before release. Final reference comparison also remains pending.
-- The estimate remains a simplified `years × 365 × 5` planning approximation, not a personalized religious calculation or fatwa.
-- Do not claim commercial readiness until device acceptance, backup restore on-device, accessibility review, privacy/store disclosures, and release signing are verified.
+
+- The integrated replacement is draft PR #12, stacked on the persisted Android host branch. It consolidates the Android host, transactional data store, reminder implementation, privacy settings, release signing guard, tests, and documentation. It has not been merged.
+- The Android host includes `gradlew`, `gradlew.bat`, `gradle-wrapper.jar`, and wrapper properties. The CI workflow checks out the PR head, verifies the APK signature with `apksigner`, and checks the merged package ID and required notification/reboot permissions.
+- Prayer history and planning metadata are stored in SQLite and committed in one transaction. Migration supports both the previous `qadaa.store.v1` envelope and older preference keys; the source keys are retained. Regression tests cover migration, database close/reopen, invalid replacement preservation, and rollback after a forced SQL insert failure.
+- The restore flow validates the complete backup, saves the candidate snapshot first, and only updates visible state after the database commit succeeds.
+- Backup format v1 validates version, planning bounds, record types, timestamps, payload size (1 MiB), record count (10,000), and duplicates. The current export path still copies plaintext JSON to the clipboard. Encrypted file export/import, passphrase recovery, and interrupted restore tests remain release blockers.
+- The SQLite database is app-private but not application-level encrypted. Android Auto Backup is disabled; device-to-device transfer behavior still needs review across supported Android versions and OEMs. Privacy policy and Play Data safety declarations are not complete.
+- Reminders are opt-in and inexact. Android 13+ notification permission is requested only when enabled; the app checks permission again on resume and disables the saved reminder if the user revoked it in system settings. IANA timezone data and unit tests cover zone changes and a DST transition. A native receiver now reschedules stored alarms on `TIME_SET` and `TIMEZONE_CHANGED` using the pinned `flutter_local_notifications` 23.0.4 internal rescheduling method; real reboot/time-change delivery, permission revocation, OEM battery restrictions, and notification delivery remain unverified on devices.
+- All 75 translation keys are present in each of the five locales (Arabic, Spanish, English, French, German). Widget coverage includes narrow screens and enlarged text; Arabic onboarding and the home screen now apply RTL direction. Screen-reader semantics, contrast, font shaping, and touch-target review remain open.
+- CI debug APKs require the explicit `-PqadaaAllowDebugSigning=true` override and are non-publishable. Production builds fail without a complete upload keystore. No production keystore is stored in Git, and no production-signed AAB has been built or verified.
+- The app still uses vector fallback artwork until the final visual assets are supplied. The estimate remains a simplified `years × 365 × 5` planning approximation, not a personalized religious calculation or fatwa.
+- Ads remain disabled. No merge to `main` and no phone testing have been performed.
+- Do not claim commercial readiness until the exact integrated head passes all CI checks, encrypted backup/restore is implemented, reminder lifecycle and accessibility are verified, privacy/store disclosures are complete, and a production AAB signature is proven.

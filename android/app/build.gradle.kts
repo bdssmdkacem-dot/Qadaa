@@ -4,6 +4,36 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val qadaaStoreFile = System.getenv("QADAA_UPLOAD_STORE_FILE")
+val qadaaStorePassword = System.getenv("QADAA_UPLOAD_STORE_PASSWORD")
+val qadaaKeyAlias = System.getenv("QADAA_UPLOAD_KEY_ALIAS")
+val qadaaKeyPassword = System.getenv("QADAA_UPLOAD_KEY_PASSWORD")
+val signingValues = listOf(
+    qadaaStoreFile,
+    qadaaStorePassword,
+    qadaaKeyAlias,
+    qadaaKeyPassword,
+)
+val hasAnyQadaaUploadSigning = signingValues.any { !it.isNullOrBlank() }
+val hasQadaaUploadSigning = signingValues.all { !it.isNullOrBlank() }
+val allowDebugSigning = providers.gradleProperty("qadaaAllowDebugSigning").orNull == "true"
+val requireProductionSigning = providers.gradleProperty("qadaaProductionSigning").orNull == "true"
+
+if (hasAnyQadaaUploadSigning && !hasQadaaUploadSigning) {
+    throw GradleException("QADAA_UPLOAD_* signing variables are partially configured.")
+}
+if (requireProductionSigning && !hasQadaaUploadSigning) {
+    throw GradleException(
+        "Production signing requested, but QADAA_UPLOAD_* environment variables are incomplete."
+    )
+}
+if (!hasQadaaUploadSigning && !allowDebugSigning) {
+    throw GradleException(
+        "Release signing is required. Supply all QADAA_UPLOAD_* variables, "
+            + "or explicitly allow a non-publishable CI debug signature."
+    )
+}
+
 android {
     namespace = "com.qadaa.qadaa"
     compileSdk = 37
@@ -16,25 +46,32 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
+        multiDexEnabled = true
         applicationId = "com.qadaa.qadaa"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasQadaaUploadSigning) {
+            create("qadaaUpload") {
+                storeFile = file(qadaaStoreFile!!)
+                storePassword = qadaaStorePassword
+                keyAlias = qadaaKeyAlias
+                keyPassword = qadaaKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasQadaaUploadSigning) {
+                signingConfigs.getByName("qadaaUpload")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }

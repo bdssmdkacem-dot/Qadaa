@@ -1,6 +1,6 @@
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
-import 'package:timezone/data/latest.dart' as tz_data;
+import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
 /// A validated local wall-clock time. The persisted representation is stable
@@ -130,19 +130,25 @@ class QadaaReminderService {
 
   /// Rebuilds the recurring alarm after app resume, including after a device
   /// time-zone change. The boot receiver in AndroidManifest handles reboot.
-  Future<void> refreshDailyReminder({
+  Future<bool> refreshDailyReminder({
     required bool enabled,
     required String storedTime,
     required String title,
     required String body,
   }) async {
-    if (!enabled) return;
+    if (!enabled) return true;
     final time = ReminderTime.tryParse(storedTime);
     if (time == null) {
       await disableDailyReminder();
-      return;
+      return false;
     }
     await initialize();
+    final android = _plugin.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
+    if (android == null || !(await android.areNotificationsEnabled() ?? false)) {
+      await _plugin.cancel(id: dailyReminderId);
+      return false;
+    }
     final zoneInfo = await FlutterTimezone.getLocalTimezone();
     final location = tz.getLocation(zoneInfo.identifier);
     tz.setLocalLocation(location);
@@ -166,5 +172,6 @@ class QadaaReminderService {
       androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
       matchDateTimeComponents: DateTimeComponents.time,
     );
+    return true;
   }
 }
