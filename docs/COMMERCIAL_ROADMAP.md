@@ -8,7 +8,7 @@ Stabilize the core prayer-tracking experience and its data before monetization. 
 
 ## Phase 1 — Stabilize home and real data (current priority)
 - Replace count-only logging with individual, timestamped qadaa prayer records (Fajr, Dhuhr, Asr, Maghrib, Isha).
-- Persist records locally, load them on restart, and migrate the existing completed-count value without losing progress.
+- Persist records and planning metadata in transactional SQLite, load them after database reopen, and migrate both the versioned preference envelope and older completed-count keys without deleting the source data.
 - Derive completed and remaining totals from the estimate and stored records; clamp totals safely when an estimate is changed.
 - Make estimate, plan, statistics, and settings screens genuinely useful; keep all five languages (Arabic, Spanish, English, French, German) and correct RTL/LTR direction.
 - Add regression tests for record persistence, legacy migration, calculations, and the five-language onboarding.
@@ -41,13 +41,14 @@ Monetization rollout:
 Acceptance gate: test ad IDs in development; verify loading, no-fill, offline, disposal, and layout behavior; only then test the production unit and review policy readiness. Never click live ads during testing.
 
 ## Phase 4 — Privacy, reliability, and accessibility
-- Minimize data collection; explain local storage and any advertising/analytics SDK behavior.
+- Minimize data collection; explain local storage and any advertising/analytics SDK behavior. The SQLite database is currently app-private but not application-level encrypted; evaluate threat model and disclose accurately.
 - Check large text, screen readers, contrast, tap targets, Arabic shaping, and small-screen overflow.
 - Add crash diagnostics only with an explicit privacy review and necessary disclosure.
 - Test clean install, upgrade, data retention, offline use, and low-memory behavior.
 
 ## Phase 5 — Release readiness
-- Run `flutter analyze`, unit/widget tests, and release APK build in CI.
+- Run `flutter analyze`, unit/widget tests, release APK build, `apksigner verify --verbose --print-certs`, and merged-manifest/package/permission inspection in CI.
+- Build a signed AAB with the production upload key; CI debug-signed APKs are explicitly non-publishable.
 - Install and test on a real Android phone; capture screenshots for the onboarding, home, plan, stats, settings, and ad states.
 - Verify app signing, versioning, privacy policy, Play Console declarations, and store listing.
 - Keep work on the feature branch until all gates are evidenced; do not merge to `main` based only on a green CI build.
@@ -61,14 +62,16 @@ Acceptance gate: test ad IDs in development; verify loading, no-fill, offline, d
 
 ## Current status
 
-- Storage hardening is under review in draft PR #8: prayer history, legacy baseline, estimated years, and daily target are stored together in one versioned preference value. Legacy keys are read and migrated without deletion. This reduces partial multi-key writes but does not turn SharedPreferences into a transactional database.
-- Prayer logging, estimate edits, plan edits, and backup restore now persist the candidate snapshot before changing visible widget state. Save failures are surfaced with localized messages; the previous committed envelope remains the source of truth.
-- Reminder scheduling remains opt-in and inexact. Android 13+ notification permission is requested only when the user enables reminders. The manifest declares the plugin's delivery and reboot receivers; the app refreshes the schedule when resumed. The timezone database now includes aliases, with unit tests for changing IANA zones and a daylight-saving transition. Reboot/time-zone behavior on actual devices is still unverified.
-- Draft PR #7 has a successful CI run (46204667360) that passed analysis, tests, and release APK build/upload on its recorded commit. The artifact APK was downloaded and checked for ZIP integrity, Android manifest, DEX payloads, and ARM/x86_64 native libraries. It is debug-signed by the current Gradle release configuration and is not a store-ready production package. The generated Android tree still lacks committed Gradle wrapper launchers, so clean-clone wrapper reproducibility remains open.
-- Draft PR #8's latest CI is pending/in progress at the time of this update; do not mark the new storage/reminder changes accepted until the latest head SHA passes analysis, tests, and APK build.
-- The core record store supports typed UTC records, legacy-count migration, malformed-history tolerance, and real daily/weekly statistics.
-- A versioned JSON backup format now validates version, planning bounds, record types, timestamps, payload size (1 MiB), record count (10,000), and duplicate prayer/timestamp pairs before restore. Local history reads/writes also enforce size/count limits (4 MiB / 100,000 records). Regression tests cover oversized input, excess records, and duplicate entries. Settings expose copy/export and confirmed restore flows in all five languages.
-- PR #5 was merged to main at `68977e0380b99d014f9094c9246a4bab05d86c78` after CI run `45579791926` passed dependency installation, static analysis, unit/widget tests, Android release APK build, and artifact upload. This validates the source in CI, not physical-device behavior.
-- The UI still uses a vector fallback until the user supplies the final visual assets. The encouragement tab now derives progress from saved prayer records and has localized empty / goal-complete states with widget coverage. Physical-device review is deliberately deferred until the pre-device phase is complete. A first local-reminder implementation now exists using flutter_local_notifications, flutter_timezone, and timezone. It uses inexact scheduling and opt-in permission; physical-device verification of reboot, time-zone changes, DST, and OEM battery restrictions remains open. The Android host project is still generated in CI rather than fully committed to the repository, and must be made persistent before release. Final reference comparison also remains pending.
-- The estimate remains a simplified `years × 365 × 5` planning approximation, not a personalized religious calculation or fatwa.
-- Do not claim commercial readiness until device acceptance, backup restore on-device, accessibility review, privacy/store disclosures, and release signing are verified.
+- PR #7 (Android host persistence), PR #8 (first storage/reminder hardening), PR #9 (Android privacy and release signing), and PR #10 (transactional SQLite replacement) are all drafts. They are now arranged as a dependency chain: PR #7 → PR #8 → PR #9; PR #10 is stacked on PR #8. None is merged.
+- PR #10 replaces the intermediate SharedPreferences envelope with SQLite. Prayer records and planning metadata are updated in a single SQLite transaction; the schema constrains prayer types and duplicate prayer/timestamp pairs. The migration reads both `qadaa.store.v1` and the older preference keys, commits into SQLite transactionally, and retains all source keys for recovery. Tests cover migration, database close/reopen, invalid input preservation, and a forced SQL insert failure to prove rollback. This design is not accepted until the latest PR #10 head passes CI.
+- PR #8's one-key SharedPreferences envelope is an intermediate improvement only. It reduces the old multi-key inconsistency window but is not a transactional database; PR #10 is the replacement path.
+- Backup format v1 remains compatible and validates version, planning bounds, record types, timestamps, payload size (1 MiB), record count (10,000), and duplicate prayer/timestamp pairs. The current UI still copies plaintext JSON to the clipboard. Encrypted file export/import, passphrase handling, and restore recovery tests are open commercial-release gates.
+- Prayer logging, estimate edits, plan edits, and backup restore persist the candidate state before changing visible widget state. Save failures are surfaced with localized messages; UI state remains unchanged on failed save.
+- Reminder scheduling is opt-in and inexact. Android 13+ notification permission is requested only when the user enables reminders. The manifest declares delivery and reboot receivers; the app refreshes the schedule when resumed. Unit tests cover IANA time-zone changes and a daylight-saving transition. Actual reboot, time-zone/time-set broadcasts, notification permission revocation, OEM battery restrictions, and delivery timing are not yet verified on devices.
+- PR #7's Android host tree currently contains the Gradle wrapper properties file, but not the wrapper launchers or wrapper JAR. The CI workflow persists generated host files and now has an APK verification stage; clean-clone Gradle wrapper reproducibility remains open until those wrapper artifacts are present and checked.
+- A prior PR #8 CI run (47320852683) passed analysis, tests, APK build, and artifact upload on commit `9cdb2818`. Its APK artifact ZIP was downloaded and passed ZIP integrity checks; the APK contained two DEX files and native libraries for `arm64-v8a`, `armeabi-v7a`, and `x86_64`. This does not establish Android signature validity: the local audit environment lacked `apksigner`, and `jarsigner` cannot verify modern APK v2/v3 signatures. The updated CI now runs `apksigner` and checks the merged package ID plus notification and reboot permissions.
+- PR #9 now places the Gradle `plugins` block first and requires either all four upload-signing variables or an explicit `-PqadaaAllowDebugSigning=true` for non-publishable CI builds. Partial signing configuration fails. No production keystore is stored in Git, and no production-signed AAB has yet been built or verified.
+- Five-language onboarding and home translations, RTL/LTR layout, narrow-screen layouts, and enlarged text have widget coverage. Screen-reader semantics, contrast, real font shaping, and touch-target review remain open; tests are not a substitute for accessibility review on actual Android renderers.
+- Ads remain disabled. The app has not been merged to `main`, and no phone test has been performed.
+- The UI still uses vector fallback artwork until final visual assets are supplied. The estimate remains a simplified `years × 365 × 5` planning approximation, not a personalized religious calculation or fatwa.
+- Do not claim commercial readiness until the latest integrated CI is green, APK signature and manifest inspection pass, encrypted backup/restore is accepted, reminder lifecycle and accessibility are verified, privacy/store disclosures are complete, and production AAB signing is proven.
