@@ -149,7 +149,9 @@ class _LanguagePageState extends State<LanguagePage> {
   @override
   Widget build(BuildContext context) {
     String t(String key) => tr(selected, key);
-    return Scaffold(
+    return Directionality(
+      textDirection: selected == 'ar' ? TextDirection.rtl : TextDirection.ltr,
+      child: Scaffold(
       body: Stack(
         fit: StackFit.expand,
         children: [
@@ -238,6 +240,7 @@ class _LanguagePageState extends State<LanguagePage> {
           ),
         ],
       ),
+    ),
     );
   }
 }
