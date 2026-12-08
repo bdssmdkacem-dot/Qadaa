@@ -2,7 +2,10 @@ name: Flutter quality gate
 
 on:
   pull_request:
-    branches: [main]
+    branches:
+      - main
+      - chore/persist-android-host
+      - fix/atomic-prayer-store-restore
   push:
     branches:
       - main
