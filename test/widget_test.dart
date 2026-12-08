@@ -108,12 +108,10 @@ void main() {
     await tester.tap(find.text('Fajr'));
     await tester.pumpAndSettle();
 
-    final prefs = await SharedPreferences.getInstance();
-    final envelope = jsonDecode(prefs.getString(QadaaPrayerStore.storageKey)!) as Map<String, dynamic>;
-    final storedRecords = (envelope['records'] as List).cast<Map<String, dynamic>>();
-    expect(storedRecords.map((record) => record['prayer']), contains('fajr'));
-    expect(storedRecords.first['completedAt'], isNotNull);
-    expect(envelope['legacyCompleted'] + storedRecords.length, 1);
+    final snapshot = await QadaaPrayerStore.load();
+    expect(snapshot.records.map((record) => record.prayer), contains('fajr'));
+    expect(snapshot.records.first.completedAt, isNotNull);
+    expect(snapshot.completedCount, 1);
   });
 
   testWidgets('prayer history can be recorded before estimating missed prayers', (tester) async {
@@ -131,11 +129,9 @@ void main() {
     await tester.tap(find.text('Isha'));
     await tester.pumpAndSettle();
 
-    final prefs = await SharedPreferences.getInstance();
-    final envelope = jsonDecode(prefs.getString(QadaaPrayerStore.storageKey)!) as Map<String, dynamic>;
-    final storedRecords = (envelope['records'] as List).cast<Map<String, dynamic>>();
-    expect(storedRecords.map((record) => record['prayer']), contains('isha'));
-    expect(envelope['legacyCompleted'] + storedRecords.length, 1);
+    final snapshot = await QadaaPrayerStore.load();
+    expect(snapshot.records.map((record) => record.prayer), contains('isha'));
+    expect(snapshot.completedCount, 1);
   });
 
   testWidgets('prayer record survives closing and reopening the app', (tester) async {
@@ -156,10 +152,11 @@ void main() {
     await tester.tap(find.text('Dhuhr'));
     await tester.pumpAndSettle();
 
-    // Dispose the whole widget tree, then start a fresh app against the same
-    // persisted SharedPreferences store to model a relaunch.
+    // Dispose the widget tree and close SQLite before relaunching. This
+    // verifies that data survives a real database-handle reopen.
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
+    await QadaaPrayerStore.closeForTesting();
     await tester.pumpWidget(const QadaaApp());
     await tester.pumpAndSettle();
 
@@ -170,11 +167,9 @@ void main() {
     );
     expect(find.text('Recent prayer records'), findsOneWidget);
     expect(find.text('Dhuhr'), findsOneWidget);
-    final prefs = await SharedPreferences.getInstance();
-    final envelope = jsonDecode(prefs.getString(QadaaPrayerStore.storageKey)!) as Map<String, dynamic>;
-    final storedRecords = (envelope['records'] as List).cast<Map<String, dynamic>>();
-    expect(storedRecords.map((record) => record['prayer']), contains('dhuhr'));
-    expect(envelope['legacyCompleted'] + storedRecords.length, 1);
+    final snapshot = await QadaaPrayerStore.load();
+    expect(snapshot.records.map((record) => record.prayer), contains('dhuhr'));
+    expect(snapshot.completedCount, 1);
 
     // Verify the aggregate survives relaunch on the statistics screen. The
     // home-page metric is above the recent-record section and may be offscreen.
