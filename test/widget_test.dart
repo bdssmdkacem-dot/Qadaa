@@ -5,9 +5,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:qadaa/qadaa_data.dart';
 import 'package:qadaa/main.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  setUpAll(() {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  });
+
+  setUp(() async {
+    await QadaaPrayerStore.resetForTesting();
+    SharedPreferences.setMockInitialValues({});
+  });
 
   Future<void> chooseLanguage(WidgetTester tester, String language, String button) async {
     await tester.pumpWidget(const QadaaApp());
