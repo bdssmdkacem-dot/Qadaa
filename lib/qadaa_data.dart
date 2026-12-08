@@ -56,9 +56,15 @@ class QadaaPrayerStore {
   static const _metaTable = 'qadaa_meta';
   static const _recordsTable = 'prayer_records';
   static Future<Database>? _databaseFuture;
+  static String? _databasePathOverride;
+
+  /// Isolates SQLite files between Flutter test suites.
+  static void setDatabasePathForTesting(String value) {
+    _databasePathOverride = value;
+  }
 
   static Future<String> _databasePath() async =>
-      path.join(await getDatabasesPath(), _databaseName);
+      _databasePathOverride ?? path.join(await getDatabasesPath(), _databaseName);
 
   static Future<Database> _database() {
     return _databaseFuture ??= _openDatabase().catchError((Object error) {
