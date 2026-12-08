@@ -47,6 +47,29 @@ void main() {
     expect(find.text('Deutsch'), findsOneWidget);
   });
 
+  testWidgets('language onboarding switches RTL for Arabic and LTR for Spanish', (tester) async {
+    await tester.pumpWidget(const QadaaApp());
+    await tester.pumpAndSettle();
+
+    final arabicDirection = tester.widget<Directionality>(
+      find.ancestor(
+        of: find.text('اختر لغة التطبيق'),
+        matching: find.byType(Directionality),
+      ).first,
+    );
+    expect(arabicDirection.textDirection, TextDirection.rtl);
+
+    await tester.tap(find.text('Español').first);
+    await tester.pumpAndSettle();
+    final spanishDirection = tester.widget<Directionality>(
+      find.ancestor(
+        of: find.text('Elige el idioma'),
+        matching: find.byType(Directionality),
+      ).first,
+    );
+    expect(spanishDirection.textDirection, TextDirection.ltr);
+  });
+
   testWidgets('Arabic selection opens localized home', (tester) async {
     await chooseLanguage(tester, 'ar', 'المتابعة');
     expect(find.text('الصلوات الفائتة'), findsOneWidget);
