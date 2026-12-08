@@ -5,9 +5,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:qadaa/qadaa_data.dart';
 import 'package:qadaa/main.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  setUpAll(() {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  });
+
+  setUp(() async {
+    await QadaaPrayerStore.resetForTesting();
+    SharedPreferences.setMockInitialValues({});
+  });
 
   Future<void> chooseLanguage(WidgetTester tester, String language, String button) async {
     await tester.pumpWidget(const QadaaApp());
@@ -99,12 +108,10 @@ void main() {
     await tester.tap(find.text('Fajr'));
     await tester.pumpAndSettle();
 
-    final prefs = await SharedPreferences.getInstance();
-    final records = prefs.getString('qadaa.prayerRecords');
-    expect(records, isNotNull);
-    expect(records, contains('"prayer":"fajr"'));
-    expect(records, contains('completedAt'));
-    expect(prefs.getInt('qadaa.completed'), 1);
+    final snapshot = await QadaaPrayerStore.load();
+    expect(snapshot.records.map((record) => record.prayer), contains('fajr'));
+    expect(snapshot.records.first.completedAt, isNotNull);
+    expect(snapshot.completedCount, 1);
   });
 
   testWidgets('prayer history can be recorded before estimating missed prayers', (tester) async {
@@ -122,9 +129,9 @@ void main() {
     await tester.tap(find.text('Isha'));
     await tester.pumpAndSettle();
 
-    final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getString('qadaa.prayerRecords'), contains('"prayer":"isha"'));
-    expect(prefs.getInt('qadaa.completed'), 1);
+    final snapshot = await QadaaPrayerStore.load();
+    expect(snapshot.records.map((record) => record.prayer), contains('isha'));
+    expect(snapshot.completedCount, 1);
   });
 
   testWidgets('prayer record survives closing and reopening the app', (tester) async {
@@ -145,10 +152,11 @@ void main() {
     await tester.tap(find.text('Dhuhr'));
     await tester.pumpAndSettle();
 
-    // Dispose the whole widget tree, then start a fresh app against the same
-    // persisted SharedPreferences store to model a relaunch.
+    // Dispose the widget tree and close SQLite before relaunching. This
+    // verifies that data survives a real database-handle reopen.
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
+    await QadaaPrayerStore.closeForTesting();
     await tester.pumpWidget(const QadaaApp());
     await tester.pumpAndSettle();
 
@@ -159,9 +167,9 @@ void main() {
     );
     expect(find.text('Recent prayer records'), findsOneWidget);
     expect(find.text('Dhuhr'), findsOneWidget);
-    final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getString('qadaa.prayerRecords'), contains('"prayer":"dhuhr"'));
-    expect(prefs.getInt('qadaa.completed'), 1);
+    final snapshot = await QadaaPrayerStore.load();
+    expect(snapshot.records.map((record) => record.prayer), contains('dhuhr'));
+    expect(snapshot.completedCount, 1);
 
     // Verify the aggregate survives relaunch on the statistics screen. The
     // home-page metric is above the recent-record section and may be offscreen.
