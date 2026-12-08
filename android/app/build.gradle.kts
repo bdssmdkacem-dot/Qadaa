@@ -46,6 +46,7 @@ android {
     }
 
     defaultConfig {
+        multiDexEnabled = true
         applicationId = "com.qadaa.qadaa"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
