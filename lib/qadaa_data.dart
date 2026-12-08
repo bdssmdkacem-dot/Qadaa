@@ -129,12 +129,12 @@ class QadaaPrayerStore {
       try {
         snapshot = _decodeEnvelope(envelope);
       } on FormatException {
-        snapshot = await _readLegacyKeys(prefs);
+        snapshot = _readLegacyKeys(prefs);
       } on TypeError {
-        snapshot = await _readLegacyKeys(prefs);
+        snapshot = _readLegacyKeys(prefs);
       }
     } else {
-      snapshot = await _readLegacyKeys(prefs);
+      snapshot = _readLegacyKeys(prefs);
     }
 
     await db.transaction((txn) async {
@@ -160,9 +160,9 @@ class QadaaPrayerStore {
     });
   }
 
-  static Future<QadaaPrayerStoreSnapshot> _readLegacyKeys(
+  static QadaaPrayerStoreSnapshot _readLegacyKeys(
     SharedPreferences prefs,
-  ) async {
+  ) {
     final legacy = (prefs.getInt(legacyCompletedKey) ??
             prefs.getInt('qadaa.completed') ??
             0)
@@ -263,6 +263,7 @@ class QadaaPrayerStore {
       }
     }
     _rejectDuplicateRecords(snapshot.records);
+    _encodeEnvelope(snapshot); // Enforce the persisted-size limit.
   }
 
   static String _encodeEnvelope(QadaaPrayerStoreSnapshot snapshot) {
