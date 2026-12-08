@@ -423,6 +423,9 @@ class QadaaBackup {
     if (snapshot.records.length > maxRecords) {
       throw ArgumentError('Backup contains too many prayer records');
     }
+    if (snapshot.records.any((record) => !_validPrayers.contains(record.prayer))) {
+      throw ArgumentError('Backup contains an invalid prayer type');
+    }
     _rejectDuplicateRecords(snapshot.records);
     final result = jsonEncode({
       'format': 'qadaa-backup',
