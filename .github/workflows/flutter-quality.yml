@@ -2,7 +2,10 @@ name: Flutter quality gate
 
 on:
   pull_request:
-    branches: [main]
+    branches:
+      - main
+      - chore/persist-android-host
+      - fix/atomic-prayer-store-restore
   push:
     branches:
       - main
@@ -10,7 +13,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: qadaa-${{ github.workflow }}-${{ github.ref }}
@@ -22,6 +25,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Use the PR branch commit, not GitHub's synthetic merge commit;
+          # generated Android files can then be committed as a fast-forward.
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -106,6 +113,27 @@ jobs:
           gradle.write_text(g)
           PY
 
+      - name: Persist generated Android host project
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GITHUB_HEAD_REF: ${{ github.head_ref }}
+        run: |
+          git add android/
+          # Flutter 3.50.1 may omit wrapper launchers from a freshly generated host.
+          # Persist them when present; do not fail the quality gate on absent optional files.
+          for path in android/gradlew android/gradlew.bat android/gradle/wrapper/gradle-wrapper.jar; do
+            if [ -f "$path" ]; then
+              git add -f "$path"
+            fi
+          done
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "chore(android): persist Flutter Android host project"
+            git push origin "HEAD:${GITHUB_HEAD_REF}"
+          fi
+
       - name: Install dependencies
         run: flutter pub get
 
@@ -117,6 +145,23 @@ jobs:
 
       - name: Build release APK
         run: flutter build apk --release
+
+      - name: Verify APK signature and Android manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          test -s "$APK"
+          sdkmanager --install "build-tools;37.0.0"
+          BUILD_TOOLS="$ANDROID_SDK_ROOT/build-tools/37.0.0"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK"
+          "$BUILD_TOOLS/aapt" dump badging "$APK" | tee /tmp/qadaa-apk-badging.txt
+          "$BUILD_TOOLS/aapt" dump permissions "$APK" | tee /tmp/qadaa-apk-permissions.txt
+          grep -F "package: name='com.qadaa.qadaa'" /tmp/qadaa-apk-badging.txt
+          grep -F "android.permission.POST_NOTIFICATIONS" /tmp/qadaa-apk-permissions.txt
+          grep -F "android.permission.RECEIVE_BOOT_COMPLETED" /tmp/qadaa-apk-permissions.txt
+          sha256sum "$APK"
+          stat -c 'APK size: %s bytes' "$APK"
 
       - name: Upload release APK
         uses: actions/upload-artifact@v4
