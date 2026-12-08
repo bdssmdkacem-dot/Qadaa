@@ -144,7 +144,7 @@ jobs:
         run: flutter test --reporter expanded
 
       - name: Build release APK
-        run: flutter build apk --release
+        run: flutter build apk --release -PqadaaAllowDebugSigning=true
 
       - name: Verify APK signature and Android manifest
         shell: bash
