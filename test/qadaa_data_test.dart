@@ -289,6 +289,23 @@ void main() {
         ['maghrib', 'fajr']);
   });
 
+  test('backup export rejects invalid prayer types before producing a file', () {
+    final backup = QadaaBackup(
+      years: 1,
+      dailyTarget: 5,
+      snapshot: QadaaPrayerStoreSnapshot(
+        legacyCompleted: 0,
+        records: [
+          PrayerRecord(
+            prayer: 'not-a-prayer',
+            completedAt: DateTime.utc(2026, 11, 5, 12),
+          ),
+        ],
+      ),
+    );
+    expect(backup.encode, throwsArgumentError);
+  });
+
   test('backup rejects unsupported versions and invalid record types', () {
     expect(
       () => QadaaBackup.decode('{"format":"qadaa-backup","version":99}'),
