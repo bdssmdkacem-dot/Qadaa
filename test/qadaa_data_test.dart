@@ -75,6 +75,27 @@ void main() {
     expect(reopened.dailyTarget, 6);
   });
 
+  test('migrates the previous versioned preference envelope into SQLite', () async {
+    const record = '{"prayer":"maghrib","completedAt":"2026-11-02T18:00:00.000Z"}';
+    const envelope = '{"format":"qadaa-store","version":1,"years":7,'
+        '"dailyTarget":4,"legacyCompleted":5,"records":[$record]}';
+    SharedPreferences.setMockInitialValues({
+      QadaaPrayerStore.storageKey: envelope,
+    });
+
+    final migrated = await QadaaPrayerStore.load();
+    expect(migrated.legacyCompleted, 5);
+    expect(migrated.records.single.prayer, 'maghrib');
+    expect(migrated.years, 7);
+    expect(migrated.dailyTarget, 4);
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(QadaaPrayerStore.storageKey), envelope);
+    await QadaaPrayerStore.closeForTesting();
+    final reopened = await QadaaPrayerStore.load();
+    expect(reopened.completedCount, 6);
+  });
+
   test('saves plan and prayer history transactionally and survives database reopen', () async {
     final snapshot = QadaaPrayerStoreSnapshot(
       legacyCompleted: 4,
