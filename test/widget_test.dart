@@ -1,16 +1,22 @@
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:qadaa/qadaa_data.dart';
 import 'package:qadaa/main.dart';
+import 'package:path/path.dart' as path;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
   setUpAll(() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
+    QadaaPrayerStore.setDatabasePathForTesting(
+      path.join(Directory.systemTemp.path, 'qadaa_widget_test.db'),
+    );
   });
 
   setUp(() async {
