@@ -1,9 +1,18 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:qadaa/qadaa_data.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  setUpAll(() {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  });
+
+  setUp(() async {
+    await QadaaPrayerStore.resetForTesting();
+    SharedPreferences.setMockInitialValues({});
+  });
 
   test('migrates existing count-only progress without losing it', () async {
     SharedPreferences.setMockInitialValues({'qadaa.completed': 7});
@@ -41,7 +50,7 @@ void main() {
     expect(restored.records.first.completedAt, newer.completedAt);
   });
 
-  test('migrates legacy records and planning values into one versioned envelope', () async {
+  test('migrates legacy records and planning values into SQLite without deleting old keys', () async {
     const record = '{"prayer":"asr","completedAt":"2026-10-21T15:00:00.000Z"}';
     SharedPreferences.setMockInitialValues({
       'qadaa.completed': 9,
@@ -52,19 +61,21 @@ void main() {
 
     final migrated = await QadaaPrayerStore.load();
     final prefs = await SharedPreferences.getInstance();
-    final envelope = prefs.getString(QadaaPrayerStore.storageKey);
-
     expect(migrated.legacyCompleted, 9);
     expect(migrated.records, hasLength(1));
     expect(migrated.years, 3);
     expect(migrated.dailyTarget, 6);
-    expect(envelope, contains('"format":"qadaa-store"'));
-    // Old keys are retained as a recovery source; migration is non-destructive.
+    // Migration is non-destructive: original keys remain available for recovery.
     expect(prefs.getInt('qadaa.completed'), 9);
     expect(prefs.getString('qadaa.prayerRecords'), '[$record]');
+    await QadaaPrayerStore.closeForTesting();
+    final reopened = await QadaaPrayerStore.load();
+    expect(reopened.completedCount, 10);
+    expect(reopened.years, 3);
+    expect(reopened.dailyTarget, 6);
   });
 
-  test('saves plan and prayer history in one versioned value', () async {
+  test('saves plan and prayer history transactionally and survives database reopen', () async {
     final snapshot = QadaaPrayerStoreSnapshot(
       legacyCompleted: 4,
       records: [
@@ -78,17 +89,16 @@ void main() {
     );
 
     await QadaaPrayerStore.save(snapshot);
-    final prefs = await SharedPreferences.getInstance();
+    await QadaaPrayerStore.closeForTesting();
     final restored = await QadaaPrayerStore.load();
 
-    expect(prefs.getString(QadaaPrayerStore.storageKey), isNotNull);
     expect(restored.legacyCompleted, 4);
     expect(restored.records, hasLength(1));
     expect(restored.years, 5);
     expect(restored.dailyTarget, 8);
   });
 
-  test('invalid replacement leaves the previously committed envelope intact', () async {
+  test('invalid replacement leaves the previously committed SQLite state intact', () async {
     final original = QadaaPrayerStoreSnapshot(
       legacyCompleted: 2,
       records: [
@@ -101,9 +111,6 @@ void main() {
       dailyTarget: 5,
     );
     await QadaaPrayerStore.save(original);
-    final prefs = await SharedPreferences.getInstance();
-    final before = prefs.getString(QadaaPrayerStore.storageKey);
-
     await expectLater(
       QadaaPrayerStore.save(const QadaaPrayerStoreSnapshot(
         legacyCompleted: 2,
@@ -114,10 +121,56 @@ void main() {
       throwsArgumentError,
     );
 
-    expect(prefs.getString(QadaaPrayerStore.storageKey), before);
     final restored = await QadaaPrayerStore.load();
     expect(restored.records, hasLength(1));
     expect(restored.years, 2);
+  });
+
+  test('SQLite transaction rolls back every row when a record insert fails', () async {
+    final original = QadaaPrayerStoreSnapshot(
+      legacyCompleted: 3,
+      records: [
+        PrayerRecord(
+          prayer: 'fajr',
+          completedAt: DateTime.utc(2026, 11, 3, 5),
+        ),
+      ],
+      years: 4,
+      dailyTarget: 6,
+    );
+    await QadaaPrayerStore.save(original);
+    final db = await QadaaPrayerStore.databaseForTesting;
+    await db.execute("""
+      CREATE TRIGGER reject_isha BEFORE INSERT ON prayer_records
+      WHEN NEW.prayer = 'isha'
+      BEGIN SELECT RAISE(ABORT, 'forced test failure'); END;
+    """);
+
+    await expectLater(
+      QadaaPrayerStore.save(QadaaPrayerStoreSnapshot(
+        legacyCompleted: 0,
+        records: [
+          PrayerRecord(
+            prayer: 'maghrib',
+            completedAt: DateTime.utc(2026, 11, 4, 18),
+          ),
+          PrayerRecord(
+            prayer: 'isha',
+            completedAt: DateTime.utc(2026, 11, 4, 20),
+          ),
+        ],
+        years: 9,
+        dailyTarget: 9,
+      )),
+      throwsA(anything),
+    );
+
+    final afterFailure = await QadaaPrayerStore.load();
+    expect(afterFailure.legacyCompleted, 3);
+    expect(afterFailure.records, hasLength(1));
+    expect(afterFailure.records.single.prayer, 'fajr');
+    expect(afterFailure.years, 4);
+    expect(afterFailure.dailyTarget, 6);
   });
 
   test('round-trips a record through JSON', () {
